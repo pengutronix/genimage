@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Tomas Mudrunka <harviecz@gmail.com>
+ * Copyright (c) 2025-2026 Tomas Mudrunka <harviecz@gmail.com>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2
@@ -38,9 +38,8 @@
 
 #include "genimage.h"
 
-#define DATA_OFFSET_SECTORS (2048)
-#define DATA_OFFSET_BYTES   (DATA_OFFSET_SECTORS * 512)
-#define BITMAP_SECTORS_MAX  256
+/* Max sectors reserved for the write-intent bitmap area */
+#define BITMAP_SECTORS_MAX 256
 /* (should be divisible by 8 sectors to keep 4kB alignment) */
 #define MDRAID_ALIGN_BYTES 8 * 512
 
@@ -120,11 +119,65 @@ typedef struct mdraid_img_s {
 	struct image *img_parent;
 	/* Actual mdraid superblock that is gonna be stored on disk */
 	struct mdp_superblock_1 *sb;
+	size_t superblock_size;
 	/* Actual bitmap superblock that is gonna be stored on disk */
 	bitmap_super_t bsb;
 	/* This is counter used by slave devices to take roles */
-	__le16 last_role;
+	__u16 last_role;
+	/* Metadata sub-version string, e.g. "1.0" or "1.2" */
+	const char *metadata;
+	/* On-disk layout in 512-byte sectors */
+	__u64 reserve_sectors;
+	__u64 data_offset;
+	__u64 data_size;
+	__u64 super_offset;
+	__s32 bitmap_offset;
+	__s32 bblog_offset;
 } mdraid_img_t;
+
+/* Calculate on disk layout/offsets based on metadata version */
+static int mdraid_calc_layout(struct image *image)
+{
+	mdraid_img_t *md = image->handler_priv;
+	const char *metadata = md->metadata;
+	__u64 dev_sectors = image->size / 512;
+
+	if (!metadata || !strcmp(metadata, "1") || !strcmp(metadata, "1.2")) {
+		/* metadata 1.2, superblock 4K from start of device - sane default */
+		md->metadata = "1.2"; /* ensure we log full metadata version when "1" is entered */
+		md->data_offset = 2048;
+		md->reserve_sectors = md->data_offset;
+		md->super_offset = 8;
+		md->bitmap_offset = 8;
+		md->bblog_offset = md->bitmap_offset + BITMAP_SECTORS_MAX + 8;
+		if (image->size) {
+			if (dev_sectors < md->reserve_sectors) {
+				image_error(image, "MDRAID image too small for 1.2 metadata.\n");
+				return 1;
+			}
+			md->data_size = dev_sectors - md->reserve_sectors;
+		}
+	} else if (!strcmp(metadata, "1.0")) {
+		/* metadata 1.0, superblock near end of device - needed for UEFI boot */
+		md->reserve_sectors = BITMAP_SECTORS_MAX + 8 + 16;
+		md->data_offset = 0;
+		md->bitmap_offset = -(__s32)(BITMAP_SECTORS_MAX + 8);
+		md->bblog_offset = -8;
+		if (image->size) {
+			if (dev_sectors < md->reserve_sectors) {
+				image_error(image, "MDRAID image too small for 1.0 metadata at end of device.\n");
+				return 1;
+			}
+			md->super_offset = (dev_sectors - 16) & ~7ULL;
+			md->data_size = md->super_offset + md->bitmap_offset;
+		}
+	} else {
+		image_error(image, "MDRAID unsupported metadata '%s' (supported: 1.0, 1.2).\n", metadata);
+		return 1;
+	}
+
+	return 0;
+}
 
 static unsigned int calc_sb_1_csum(struct mdp_superblock_1 *sb)
 {
@@ -151,23 +204,121 @@ static unsigned int calc_sb_1_csum(struct mdp_superblock_1 *sb)
 	return __cpu_to_le32(csum);
 }
 
-static int mdraid_generate(struct image *image)
+static int mdraid_parse(struct image *image, cfg_t *cfg)
+{
+	mdraid_img_t *md = xzalloc(sizeof(mdraid_img_t));
+	image->handler_priv = md;
+
+	/* Common MDRAID subsystem init */
+	if (!mdraid_time)
+		mdraid_time = time(NULL);
+
+	/* Sanity checks */
+	int raid_level = cfg_getint(image->imagesec, "level");
+	if (raid_level != 1) {
+		image_error(image, "MDRAID Currently only supporting raid level 1 (mirror)!\n");
+		return 1;
+	}
+
+	/* Register dependencies only; config/inheritance happens in setup() */
+	md->img_parent_part.image = cfg_getstr(image->imagesec, "parent");
+	if (md->img_parent_part.image) {
+		/* Add parent partition as dependency (so it's built first) */
+		list_add_tail(&md->img_parent_part.list, &image->partitions);
+	} else {
+		/* Find data partition to be put inside the array */
+		md->img_data_part.image = cfg_getstr(image->imagesec, "image");
+
+		/* Add data partition as dependency (so it's built first) */
+		if (md->img_data_part.image)
+			list_add_tail(&md->img_data_part.list, &image->partitions);
+	}
+
+	return 0;
+}
+
+static int mdraid_setup(struct image *image, cfg_t *cfg)
 {
 	mdraid_img_t *md = image->handler_priv;
+
+	/* Inherit config from parent */
+	if (md->img_parent_part.image) {
+		/* Find parent image */
+		md->img_parent = image_get(md->img_parent_part.image);
+		if (!md->img_parent) {
+			image_error(image, "MDRAID cannot find parent image to inherit metadata config from: %s\n",
+				    md->img_parent_part.image);
+			return 9;
+		}
+
+		/* Parent has to be the first member of the array, chaining is not supported */
+		if (((mdraid_img_t *)md->img_parent->handler_priv)->img_parent_part.image) {
+			image_error(image, "MDRAID parent image %s inherits from another image itself, use the first member of the array as parent.\n",
+				    md->img_parent_part.image);
+			return 10;
+		}
+
+		/* Inherit image size from parent */
+		image_info(image, "MDRAID will inherit array metadata config from parent: %s\n",
+			   md->img_parent->file);
+		image->size = md->img_parent->size;
+
+		/* Find data partition to be put inside the array */
+		/* Data image is set up via the parent dependency chain */
+		md->img_data_part.image = cfg_getstr(md->img_parent->imagesec, "image");
+	}
+
 	/* Inheriting from this parent if not NULL */
 	mdraid_img_t *mdp = NULL;
-	__le16 max_devices;
+	__u16 max_devices;
 
 	/* Determine max_devices while considering possibility of inheritance from other image */
 	if (md->img_parent) {
 		mdp = md->img_parent->handler_priv;
-		max_devices = mdp->sb->raid_disks;
+		max_devices = __le32_to_cpu(mdp->sb->raid_disks);
 	} else {
 		max_devices = cfg_getint(image->imagesec, "devices");
 	}
 
+	/* Metadata version is inherited from parent */
+	md->metadata = mdp ? mdp->metadata : cfg_getstr(image->imagesec, "metadata");
+
+	/* Sets reserve_sectors (and full layout if size is already known) */
+	if (mdraid_calc_layout(image))
+		return 1;
+
+	image_info(image, "MDRAID using metadata version %s.\n", md->metadata);
+
+	/* Find data image and its metadata if data partition exists */
+	if (md->img_data_part.image) {
+		image_info(image, "MDRAID using data from: %s\n", md->img_data_part.image);
+		md->img_data = image_get(md->img_data_part.image);
+		if (!md->img_data) {
+			image_error(image, "MDRAID cannot get image definition: %s\n", md->img_data_part.image);
+			return 8;
+		}
+		if (image->size == 0)
+			image->size = roundup(md->img_data->size + md->reserve_sectors * 512, MDRAID_ALIGN_BYTES);
+		if (image->size < (md->img_data->size + md->reserve_sectors * 512)) {
+			image_error(image, "MDRAID image too small to fit %s\n", md->img_data->file);
+			return 3;
+		}
+	} else {
+		image_info(image, "MDRAID is created without data.\n");
+	}
+
+	/* Make sure size is aligned */
+	if (image->size != roundup(image->size, MDRAID_ALIGN_BYTES)) {
+		image_error(image, "MDRAID image size has to be aligned to %d bytes!\n", MDRAID_ALIGN_BYTES);
+		return 4;
+	}
+
+	/* Recompute size-dependent layout fields now that image->size is final */
+	if (mdraid_calc_layout(image))
+		return 1;
+
 	/* Determine role of this device in array */
-	__le16 role = cfg_getint(image->imagesec, "role");
+	__u16 role = cfg_getint(image->imagesec, "role");
 	if (cfg_getint(image->imagesec, "role") == -1) {
 		/* If role is -1 it should be autoassigned to parenting devices */
 		if (mdp) {
@@ -192,13 +343,13 @@ static int mdraid_generate(struct image *image)
 	}
 
 	/* MD Superblock and Bitmap Superblock */
-	size_t superblock_size = sizeof(struct mdp_superblock_1) + max_devices * 2;
-	struct mdp_superblock_1 *sb = md->sb = xzalloc(superblock_size);
+	md->superblock_size = sizeof(struct mdp_superblock_1) + max_devices * 2;
+	struct mdp_superblock_1 *sb = md->sb = xzalloc(md->superblock_size);
 	bitmap_super_t *bsb = &md->bsb;
 
 	if (mdp) {
 		/* We are inheriting the superblock in this case */
-		memcpy(md->sb, mdp->sb, superblock_size);
+		memcpy(md->sb, mdp->sb, md->superblock_size);
 		//memcpy(&md->bsb, &mdp->bsb, sizeof(bitmap_super_t));
 	} else {
 		/* We are not inheriting superblock, therefore we need to fully initialize the array */
@@ -207,11 +358,11 @@ static int mdraid_generate(struct image *image)
 
 		/* constant array information - 128 bytes */
 		/* MD_SB_MAGIC: 0xa92b4efc - little endian. */
-		sb->magic = MD_SB_MAGIC;
+		sb->magic = __cpu_to_le32(MD_SB_MAGIC);
 		/* Always 1 for 1.xx metadata version :-) */
-		sb->major_version = 1;
+		sb->major_version = __cpu_to_le32(1);
 		/* bit 0 set if 'bitmap_offset' is meaningful */
-		sb->feature_map = MD_FEATURE_BITMAP_OFFSET;
+		sb->feature_map = __cpu_to_le32(MD_FEATURE_BITMAP_OFFSET);
 		/* always set to 0 when writing */
 		sb->pad0 = 0;
 
@@ -227,22 +378,22 @@ static int mdraid_generate(struct image *image)
 
 		long int timestamp = cfg_getint(image->imagesec, "timestamp");
 		if (timestamp >= 0) {
-			sb->ctime = timestamp & 0xffffffffff;
+			sb->ctime = __cpu_to_le64(timestamp & 0xffffffffff);
 		} else {
 			/* lo 40 bits are seconds, top 24 are microseconds or 0 */
-			sb->ctime = mdraid_time & 0xffffffffff;
+			sb->ctime = __cpu_to_le64(mdraid_time & 0xffffffffff);
 		}
 
 		/* -4 (multipath), -1 (linear), 0,1,4,5 */
-		sb->level = 1;
+		sb->level = __cpu_to_le32(1);
 		/* only for raid5 and raid10 currently */
 		// sb->layout;
 		/* used size of component devices, in 512byte sectors */
-		sb->size = (image->size - DATA_OFFSET_BYTES) / 512;
+		sb->size = __cpu_to_le64(md->data_size);
 
 		/* in 512byte sectors - not used in raid 1 */
 		sb->chunksize = 0;
-		sb->raid_disks = max_devices;
+		sb->raid_disks = __cpu_to_le32(max_devices);
 	}
 
 	/*
@@ -250,18 +401,18 @@ static int mdraid_generate(struct image *image)
 	 * NOTE: signed, so bitmap can be before superblock
 	 * only meaningful of feature_map[0] is set.
 	 */
-	sb->bitmap_offset = 8;
+	sb->bitmap_offset = __cpu_to_le32((unsigned)md->bitmap_offset);
 
 	/* constant this-device information - 64 bytes */
 	/* sector start of data, often 0 */
-	sb->data_offset = DATA_OFFSET_SECTORS;
+	sb->data_offset = __cpu_to_le64(md->data_offset);
 	/* sectors in this device that can be used for data */
-	sb->data_size = sb->size;
+	sb->data_size = __cpu_to_le64(md->data_size);
 	/* sector start of this superblock */
-	sb->super_offset = 8;
+	sb->super_offset = __cpu_to_le64(md->super_offset);
 
 	/* permanent identifier of this  device - not role in raid (They can be equal tho). */
-	sb->dev_number = role;
+	sb->dev_number = __cpu_to_le32(role);
 	/* number of read errors that were corrected by re-writing */
 	sb->cnt_corrected_read = 0;
 
@@ -285,9 +436,9 @@ static int mdraid_generate(struct image *image)
 	/* shift from sectors to badblock size, typicaly 9-12 (shift by 9 is equal to 512 sectors per badblock) */
 	sb->bblog_shift = 9;
 	/* number of sectors reserved for list */
-	sb->bblog_size = 8;
+	sb->bblog_size = __cpu_to_le16(8);
 	/* sector offset from superblock to bblog, signed - not unsigned */
-	sb->bblog_offset = sb->bitmap_offset + BITMAP_SECTORS_MAX + 8;
+	sb->bblog_offset = __cpu_to_le32((unsigned)md->bblog_offset);
 
 	/* array state information - 64 bytes */
 	/* 40 bits second, 24 bits microseconds */
@@ -297,7 +448,7 @@ static int mdraid_generate(struct image *image)
 	/* data before this offset (from data_offset) known to be in sync */
 	sb->resync_offset = 0;
 	/* size of devs[] array to consider */
-	sb->max_dev = max_devices;
+	sb->max_dev = __cpu_to_le32(max_devices);
 	/* set to 0 when writing */
 	// pad3[64-32];
 
@@ -315,7 +466,7 @@ static int mdraid_generate(struct image *image)
 	/* All devices are assigned roles equal to their dev_number initialy */
 	for (int i = 0; i < max_devices; i++) {
 		/* Assign active role to all devices */
-		dev_roles[i] = i;
+		dev_roles[i] = __cpu_to_le16(i);
 	}
 
 	/* Calculate superblock checksum */
@@ -323,9 +474,9 @@ static int mdraid_generate(struct image *image)
 
 	/* Prepare bitmap superblock (bitmaps don't have checksums for performance reasons) */
 	/* 0  BITMAP_MAGIC - This is actualy just char string saying "bitm" :-) */
-	bsb->magic = BITMAP_MAGIC;
+	bsb->magic = __cpu_to_le32(BITMAP_MAGIC);
 	/* 4  the bitmap major for now, could change... */
-	bsb->version = 4; /* v4 is compatible with mdraid v1.2 */
+	bsb->version = __cpu_to_le32(4); /* v4 is compatible with mdraid v1.x */
 	/* 8  128 bit uuid - must match md device uuid */
 	memcpy(bsb->uuid, sb->set_uuid, sizeof(bsb->uuid));
 	/* 24  event counter for the bitmap (1) */
@@ -337,13 +488,13 @@ static int mdraid_generate(struct image *image)
 	/* 48  bitmap state information */
 	bsb->state = 0;
 	/* 52  the bitmap chunk size in bytes, 64MB is default on linux */
-	bsb->chunksize = 64 * 1024 * 1024;
+	bsb->chunksize = __cpu_to_le32(64 * 1024 * 1024);
 	/* 5 is considered safe default. 56  seconds between disk flushes */
-	bsb->daemon_sleep = 5;
+	bsb->daemon_sleep = __cpu_to_le32(5);
 	/* 60  number of outstanding write-behind writes */
 	bsb->write_behind = 0;
 	/* 64 number of 512-byte sectors that are reserved for the bitmap. */
-	bsb->sectors_reserved = roundup(bsb->sync_size / bsb->chunksize, 8);
+	bsb->sectors_reserved = __cpu_to_le32(roundup(__le64_to_cpu(bsb->sync_size) / __le32_to_cpu(bsb->chunksize), 8));
 	/* 68 the maximum number of nodes in cluster. */
 	bsb->nodes = 0;
 	/* 72 cluster name to which this md belongs */
@@ -352,10 +503,19 @@ static int mdraid_generate(struct image *image)
 	// pad[256 - 136];
 
 	/* Increase bitmap chunk size till we fit in sectors max */
-	while (bsb->sectors_reserved > BITMAP_SECTORS_MAX) {
-		bsb->chunksize *= 2;
-		bsb->sectors_reserved = roundup(bsb->sync_size / bsb->chunksize, 8);
+	while (__le32_to_cpu(bsb->sectors_reserved) > BITMAP_SECTORS_MAX) {
+		bsb->chunksize = __cpu_to_le32(__le32_to_cpu(bsb->chunksize) * 2);
+		bsb->sectors_reserved = __cpu_to_le32(roundup(__le64_to_cpu(bsb->sync_size) / __le32_to_cpu(bsb->chunksize), 8));
 	}
+
+	return 0;
+}
+
+static int mdraid_generate(struct image *image)
+{
+	mdraid_img_t *md = image->handler_priv;
+	struct mdp_superblock_1 *sb = md->sb;
+	bitmap_super_t *bsb = &md->bsb;
 
 	/* Construct image file */
 	int ret;
@@ -363,103 +523,26 @@ static int mdraid_generate(struct image *image)
 	if (ret)
 		return ret;
 	/* Write superblock */
-	ret = insert_data(image, sb, imageoutfile(image), superblock_size, sb->super_offset * 512);
+	ret = insert_data(image, sb, imageoutfile(image), md->superblock_size, __le64_to_cpu(sb->super_offset) * 512);
 	if (ret)
 		return ret;
 	/* Write bitmap */
-	if (sb->feature_map & MD_FEATURE_BITMAP_OFFSET) {
+	if (__le32_to_cpu(sb->feature_map) & MD_FEATURE_BITMAP_OFFSET) {
+		/* bitmap_offset is signed, the bitmap can be located before the superblock */
+		__s64 bitmap_sector = (__s64)__le64_to_cpu(sb->super_offset) +
+				      (__s32)__le32_to_cpu(sb->bitmap_offset);
+
 		ret = insert_data(image, bsb, imageoutfile(image), sizeof(*bsb),
-				  (sb->super_offset + sb->bitmap_offset) * 512);
+				  (unsigned long long)bitmap_sector * 512);
 		if (ret)
 			return ret;
 	}
 	/* Write data */
 	if (md->img_data) {
-		ret = insert_image(image, md->img_data, md->img_data->size, DATA_OFFSET_BYTES, 0, 0, cfg_true);
+		ret = insert_image(image, md->img_data, md->img_data->size,
+				   md->data_offset * 512, 0, 0, cfg_true);
 		if (ret)
 			return ret;
-	}
-
-	return 0;
-}
-
-static int mdraid_parse(struct image *image, cfg_t *cfg)
-{
-	mdraid_img_t *md = xzalloc(sizeof(mdraid_img_t));
-	image->handler_priv = md;
-
-	/* Common MDRAID subsystem init */
-	if (!mdraid_time)
-		mdraid_time = time(NULL);
-
-	/* Sanity checks */
-	int raid_level = cfg_getint(image->imagesec, "level");
-	if (raid_level != 1) {
-		image_error(image, "MDRAID Currently only supporting raid level 1 (mirror)!\n");
-		return 1;
-	}
-
-	/* Inherit config from parent */
-	md->img_parent_part.image = cfg_getstr(image->imagesec, "parent");
-	if (md->img_parent_part.image) {
-		/* Add parent partition as dependency (so it's built first) */
-		list_add_tail(&md->img_parent_part.list, &image->partitions);
-
-		/* Find parent image */
-		md->img_parent = image_get(md->img_parent_part.image);
-		if (!md->img_parent) {
-			image_error(image, "MDRAID cannot find parent image to inherit metadata config from: %s\n",
-				    md->img_parent_part.image);
-			return 9;
-		}
-
-		/* Inherit image size from parent */
-		image_info(image, "MDRAID will inherit array metadata config from parent: %s\n",
-			   md->img_parent->file);
-		image->size = md->img_parent->size;
-	}
-
-	/* Find data partition to be put inside the array */
-	if (md->img_parent) {
-		md->img_data_part.image = cfg_getstr(md->img_parent->imagesec, "image");
-	} else {
-		md->img_data_part.image = cfg_getstr(image->imagesec, "image");
-	}
-
-	/* Add data partition as dependency (so it's built first) */
-	if (md->img_data_part.image) {
-		list_add_tail(&md->img_data_part.list, &image->partitions);
-	}
-
-	return 0;
-}
-
-static int mdraid_setup(struct image *image, cfg_t *cfg)
-{
-	mdraid_img_t *md = image->handler_priv;
-
-	/* Find data image and its metadata if data partition exists */
-	if (md->img_data_part.image) {
-		image_info(image, "MDRAID using data from: %s\n", md->img_data_part.image);
-		md->img_data = image_get(md->img_data_part.image);
-		if (!md->img_data) {
-			image_error(image, "MDRAID cannot get image definition: %s\n", md->img_data_part.image);
-			return 8;
-		}
-		if (image->size == 0)
-			image->size = roundup(md->img_data->size + DATA_OFFSET_BYTES, MDRAID_ALIGN_BYTES);
-		if (image->size < (md->img_data->size + DATA_OFFSET_BYTES)) {
-			image_error(image, "MDRAID image too small to fit %s\n", md->img_data->file);
-			return 3;
-		}
-	} else {
-		image_info(image, "MDRAID is created without data.\n");
-	}
-
-	/* Make sure size is aligned */
-	if (image->size != roundup(image->size, MDRAID_ALIGN_BYTES)) {
-		image_error(image, "MDRAID image size has to be aligned to %d bytes!\n", MDRAID_ALIGN_BYTES);
-		return 4;
 	}
 
 	return 0;
@@ -475,6 +558,7 @@ static cfg_opt_t mdraid_opts[] = {
 	CFG_STR("disk-uuid", NULL, CFGF_NONE),
 	CFG_STR("image", NULL, CFGF_NONE),
 	CFG_STR("parent", NULL, CFGF_NONE),
+	CFG_STR("metadata", "1.2", CFGF_NONE),
 	CFG_END()
 };
 
