@@ -328,7 +328,8 @@ void *xrealloc(void *ptr, size_t size)
 
 /*
  * Like simple_strtoul() but handles an optional G, M, K or k
- * suffix for Gigabyte, Megabyte or Kilobyte
+ * suffix for multiples of 1024. The IEC notation (GiB, MiB, KiB)
+ * is accepted as well and means the same.
  */
 unsigned long long strtoul_suffix(const char *str, char **endp,
 				  cfg_bool_t *percent)
@@ -352,6 +353,8 @@ unsigned long long strtoul_suffix(const char *str, char **endp,
 	case 'K':
 		val *= 1024;
 		end++;
+		if (!strncmp(end, "iB", 2))
+			end += 2;
 		break;
 	case 's':
 		val *= 512;
@@ -1010,7 +1013,7 @@ int parse_holes(struct image *image, cfg_t *cfg)
 		char *start, *end;
 		int len;
 
-		if (sscanf(s, " ( %m[0-9skKMG] ; %m[0-9skKMG] ) %n", &start, &end, &len) != 2 ||
+		if (sscanf(s, " ( %m[0-9skKMGiB] ; %m[0-9skKMGiB] ) %n", &start, &end, &len) != 2 ||
 		    len != (int)strlen(s)) {
 			image_error(image, "invalid hole specification '%s', use '(<start>;<end>)'\n",
 				    s);

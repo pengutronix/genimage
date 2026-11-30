@@ -159,16 +159,26 @@ test_expect_success "bootloader-hole5" "
 	setup_gpt_files &&
 	OFFSET=128K run_genimage hole.config"
 
+# The same with IEC suffixes.
+test_expect_success "bootloader-hole-iec" "
+	setup_gpt_files &&
+	HOLE_END=33KiB run_genimage hole.config &&
+	HOLE_END=33KiB GPT_LOCATION=64KiB test_must_fail run_genimage hole.config &&
+	HOLE_END=33KiB OFFSET=128KiB run_genimage hole.config"
+
 test_expect_success "size suffix" "
 	setup_test_images &&
 	run_genimage size-suffix.config &&
 	cp images/test.hdimage suffix.expect &&
-	for size in 1048576 0x100000 2048s 1024k 1024K 1M; do
+	for size in 1048576 0x100000 2048s 1024k 1024K 1M 1024KiB 1MiB; do
 		SIZE=\$size run_genimage size-suffix.config &&
 		cmp suffix.expect images/test.hdimage || return 1
 	done &&
 	SIZE=1G run_genimage size-suffix.config &&
-	for end in 1024 2s 1k 1K; do
+	cp images/test.hdimage suffix.expect &&
+	SIZE=1GiB run_genimage size-suffix.config &&
+	cmp suffix.expect images/test.hdimage &&
+	for end in 1024 2s 1k 1K 1KiB; do
 		HOLE_END=\$end run_genimage size-suffix.config || return 1
 	done
 "
