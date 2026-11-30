@@ -362,6 +362,7 @@ unsigned long long strtoul_suffix(const char *str, char **endp,
 	case '%':
 		if (percent) {
 			*percent = cfg_true;
+			end++;
 			break;
 		}
 		/* fall-through */
@@ -370,8 +371,12 @@ unsigned long long strtoul_suffix(const char *str, char **endp,
 		exit(1);
 	}
 
-	if (endp)
+	if (endp) {
 		*endp = (char *)end;
+	} else if (*end) {
+		error("Unexpected '%s' after the size suffix in '%s'\n", end, str);
+		exit(1);
+	}
 
 	return val;
 }
