@@ -238,6 +238,18 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 		md->img_data_part.image = cfg_getstr(md->img_parent->imagesec, "image");
 	}
 
+	/* Inheriting from this parent if not NULL */
+	mdraid_img_t *mdp = NULL;
+	__u16 max_devices;
+
+	/* Determine max_devices while considering possibility of inheritance from other image */
+	if (md->img_parent) {
+		mdp = md->img_parent->handler_priv;
+		max_devices = __le32_to_cpu(mdp->sb->raid_disks);
+	} else {
+		max_devices = cfg_getint(image->imagesec, "devices");
+	}
+
 	/* Sets reserve_sectors (and full layout if size is already known) */
 	if (mdraid_calc_layout(image))
 		return 1;
@@ -269,18 +281,6 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 	/* Recompute size-dependent layout fields now that image->size is final */
 	if (mdraid_calc_layout(image))
 		return 1;
-
-	/* Inheriting from this parent if not NULL */
-	mdraid_img_t *mdp = NULL;
-	__u16 max_devices;
-
-	/* Determine max_devices while considering possibility of inheritance from other image */
-	if (md->img_parent) {
-		mdp = md->img_parent->handler_priv;
-		max_devices = __le32_to_cpu(mdp->sb->raid_disks);
-	} else {
-		max_devices = cfg_getint(image->imagesec, "devices");
-	}
 
 	/* Determine role of this device in array */
 	__u16 role = cfg_getint(image->imagesec, "role");
