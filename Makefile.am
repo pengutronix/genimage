@@ -162,6 +162,7 @@ EXTRA_DIST += \
 	test/signing-ca/ca.cert.pem \
 	test/signing-ca/signing.cert.pem \
 	test/signing-ca/signing.key.pem \
+	test/size-suffix.config \
 	test/sparse.config \
 	test/sparse-fill.config \
 	test/squashfs.config \

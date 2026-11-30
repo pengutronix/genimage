@@ -139,7 +139,8 @@ cfg_opt_t *get_confuse_opts(void)
 
 /*
  * Get an integer type option from confuse, but with an optional
- * 'k', 'M', 'G' suffix
+ * 'k', 'M', 'G' (or IEC 'KiB', 'MiB', 'GiB') suffix for multiples of 1024
+ * or a 'kB', 'MB', 'GB' suffix for multiples of 1000
  */
 unsigned long long cfg_getint_suffix(cfg_t *sec, const char *name)
 {

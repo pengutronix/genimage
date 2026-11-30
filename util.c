@@ -328,12 +328,16 @@ void *xrealloc(void *ptr, size_t size)
 
 /*
  * Like simple_strtoul() but handles an optional G, M, K or k
- * suffix for Gigabyte, Megabyte or Kilobyte
+ * suffix for multiples of 1024. The IEC notation (GiB, MiB, KiB)
+ * is accepted as well and means the same. The decimal units GB, MB,
+ * KB or kB are multiples of 1000.
  */
 unsigned long long strtoul_suffix(const char *str, char **endp,
 				  cfg_bool_t *percent)
 {
 	unsigned long long val;
+	unsigned int base = 1024;
+	unsigned int power = 0;
 	char *end;
 
 	val = strtoull(str, &end, 0);
@@ -343,15 +347,23 @@ unsigned long long strtoul_suffix(const char *str, char **endp,
 
 	switch (*end) {
 	case 'G':
-		val *= 1024;
+		power++;
 		/* fall-through */
 	case 'M':
-		val *= 1024;
+		power++;
 		/* fall-through */
 	case 'k':
 	case 'K':
-		val *= 1024;
+		power++;
 		end++;
+		if (!strncmp(end, "iB", 2)) {
+			end += 2;
+		} else if (*end == 'B') {
+			base = 1000;
+			end++;
+		}
+		while (power--)
+			val *= base;
 		break;
 	case 's':
 		val *= 512;
@@ -362,6 +374,7 @@ unsigned long long strtoul_suffix(const char *str, char **endp,
 	case '%':
 		if (percent) {
 			*percent = cfg_true;
+			end++;
 			break;
 		}
 		/* fall-through */
@@ -370,8 +383,12 @@ unsigned long long strtoul_suffix(const char *str, char **endp,
 		exit(1);
 	}
 
-	if (endp)
+	if (endp) {
 		*endp = (char *)end;
+	} else if (*end) {
+		error("Unexpected '%s' after the size suffix in '%s'\n", end, str);
+		exit(1);
+	}
 
 	return val;
 }
@@ -1005,7 +1022,7 @@ int parse_holes(struct image *image, cfg_t *cfg)
 		char *start, *end;
 		int len;
 
-		if (sscanf(s, " ( %m[0-9skKMG] ; %m[0-9skKMG] ) %n", &start, &end, &len) != 2 ||
+		if (sscanf(s, " ( %m[0-9skKMGiB] ; %m[0-9skKMGiB] ) %n", &start, &end, &len) != 2 ||
 		    len != (int)strlen(s)) {
 			image_error(image, "invalid hole specification '%s', use '(<start>;<end>)'\n",
 				    s);
