@@ -124,7 +124,7 @@ typedef struct mdraid_img_s {
 	/* Actual bitmap superblock that is gonna be stored on disk */
 	bitmap_super_t bsb;
 	/* This is counter used by slave devices to take roles */
-	__le16 last_role;
+	__u16 last_role;
 } mdraid_img_t;
 
 static unsigned int calc_sb_1_csum(struct mdp_superblock_1 *sb)
@@ -235,18 +235,18 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 
 	/* Inheriting from this parent if not NULL */
 	mdraid_img_t *mdp = NULL;
-	__le16 max_devices;
+	__u16 max_devices;
 
 	/* Determine max_devices while considering possibility of inheritance from other image */
 	if (md->img_parent) {
 		mdp = md->img_parent->handler_priv;
-		max_devices = mdp->sb->raid_disks;
+		max_devices = __le32_to_cpu(mdp->sb->raid_disks);
 	} else {
 		max_devices = cfg_getint(image->imagesec, "devices");
 	}
 
 	/* Determine role of this device in array */
-	__le16 role = cfg_getint(image->imagesec, "role");
+	__u16 role = cfg_getint(image->imagesec, "role");
 	if (cfg_getint(image->imagesec, "role") == -1) {
 		/* If role is -1 it should be autoassigned to parenting devices */
 		if (mdp) {
@@ -286,11 +286,11 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 
 		/* constant array information - 128 bytes */
 		/* MD_SB_MAGIC: 0xa92b4efc - little endian. */
-		sb->magic = MD_SB_MAGIC;
+		sb->magic = __cpu_to_le32(MD_SB_MAGIC);
 		/* Always 1 for 1.xx metadata version :-) */
-		sb->major_version = 1;
+		sb->major_version = __cpu_to_le32(1);
 		/* bit 0 set if 'bitmap_offset' is meaningful */
-		sb->feature_map = MD_FEATURE_BITMAP_OFFSET;
+		sb->feature_map = __cpu_to_le32(MD_FEATURE_BITMAP_OFFSET);
 		/* always set to 0 when writing */
 		sb->pad0 = 0;
 
@@ -306,22 +306,22 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 
 		long int timestamp = cfg_getint(image->imagesec, "timestamp");
 		if (timestamp >= 0) {
-			sb->ctime = timestamp & 0xffffffffff;
+			sb->ctime = __cpu_to_le64(timestamp & 0xffffffffff);
 		} else {
 			/* lo 40 bits are seconds, top 24 are microseconds or 0 */
-			sb->ctime = mdraid_time & 0xffffffffff;
+			sb->ctime = __cpu_to_le64(mdraid_time & 0xffffffffff);
 		}
 
 		/* -4 (multipath), -1 (linear), 0,1,4,5 */
-		sb->level = 1;
+		sb->level = __cpu_to_le32(1);
 		/* only for raid5 and raid10 currently */
 		// sb->layout;
 		/* used size of component devices, in 512byte sectors */
-		sb->size = (image->size - DATA_OFFSET_BYTES) / 512;
+		sb->size = __cpu_to_le64((image->size - DATA_OFFSET_BYTES) / 512);
 
 		/* in 512byte sectors - not used in raid 1 */
 		sb->chunksize = 0;
-		sb->raid_disks = max_devices;
+		sb->raid_disks = __cpu_to_le32(max_devices);
 	}
 
 	/*
@@ -329,18 +329,18 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 	 * NOTE: signed, so bitmap can be before superblock
 	 * only meaningful of feature_map[0] is set.
 	 */
-	sb->bitmap_offset = 8;
+	sb->bitmap_offset = __cpu_to_le32(8);
 
 	/* constant this-device information - 64 bytes */
 	/* sector start of data, often 0 */
-	sb->data_offset = DATA_OFFSET_SECTORS;
+	sb->data_offset = __cpu_to_le64(DATA_OFFSET_SECTORS);
 	/* sectors in this device that can be used for data */
 	sb->data_size = sb->size;
 	/* sector start of this superblock */
-	sb->super_offset = 8;
+	sb->super_offset = __cpu_to_le64(8);
 
 	/* permanent identifier of this  device - not role in raid (They can be equal tho). */
-	sb->dev_number = role;
+	sb->dev_number = __cpu_to_le32(role);
 	/* number of read errors that were corrected by re-writing */
 	sb->cnt_corrected_read = 0;
 
@@ -364,9 +364,9 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 	/* shift from sectors to badblock size, typicaly 9-12 (shift by 9 is equal to 512 sectors per badblock) */
 	sb->bblog_shift = 9;
 	/* number of sectors reserved for list */
-	sb->bblog_size = 8;
+	sb->bblog_size = __cpu_to_le16(8);
 	/* sector offset from superblock to bblog, signed - not unsigned */
-	sb->bblog_offset = sb->bitmap_offset + BITMAP_SECTORS_MAX + 8;
+	sb->bblog_offset = __cpu_to_le32(__le32_to_cpu(sb->bitmap_offset) + BITMAP_SECTORS_MAX + 8);
 
 	/* array state information - 64 bytes */
 	/* 40 bits second, 24 bits microseconds */
@@ -376,7 +376,7 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 	/* data before this offset (from data_offset) known to be in sync */
 	sb->resync_offset = 0;
 	/* size of devs[] array to consider */
-	sb->max_dev = max_devices;
+	sb->max_dev = __cpu_to_le32(max_devices);
 	/* set to 0 when writing */
 	// pad3[64-32];
 
@@ -394,7 +394,7 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 	/* All devices are assigned roles equal to their dev_number initialy */
 	for (int i = 0; i < max_devices; i++) {
 		/* Assign active role to all devices */
-		dev_roles[i] = i;
+		dev_roles[i] = __cpu_to_le16(i);
 	}
 
 	/* Calculate superblock checksum */
@@ -402,9 +402,9 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 
 	/* Prepare bitmap superblock (bitmaps don't have checksums for performance reasons) */
 	/* 0  BITMAP_MAGIC - This is actualy just char string saying "bitm" :-) */
-	bsb->magic = BITMAP_MAGIC;
+	bsb->magic = __cpu_to_le32(BITMAP_MAGIC);
 	/* 4  the bitmap major for now, could change... */
-	bsb->version = 4; /* v4 is compatible with mdraid v1.2 */
+	bsb->version = __cpu_to_le32(4); /* v4 is compatible with mdraid v1.2 */
 	/* 8  128 bit uuid - must match md device uuid */
 	memcpy(bsb->uuid, sb->set_uuid, sizeof(bsb->uuid));
 	/* 24  event counter for the bitmap (1) */
@@ -416,13 +416,13 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 	/* 48  bitmap state information */
 	bsb->state = 0;
 	/* 52  the bitmap chunk size in bytes, 64MB is default on linux */
-	bsb->chunksize = 64 * 1024 * 1024;
+	bsb->chunksize = __cpu_to_le32(64 * 1024 * 1024);
 	/* 5 is considered safe default. 56  seconds between disk flushes */
-	bsb->daemon_sleep = 5;
+	bsb->daemon_sleep = __cpu_to_le32(5);
 	/* 60  number of outstanding write-behind writes */
 	bsb->write_behind = 0;
 	/* 64 number of 512-byte sectors that are reserved for the bitmap. */
-	bsb->sectors_reserved = roundup(bsb->sync_size / bsb->chunksize, 8);
+	bsb->sectors_reserved = __cpu_to_le32(roundup(__le64_to_cpu(bsb->sync_size) / __le32_to_cpu(bsb->chunksize), 8));
 	/* 68 the maximum number of nodes in cluster. */
 	bsb->nodes = 0;
 	/* 72 cluster name to which this md belongs */
@@ -431,9 +431,9 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 	// pad[256 - 136];
 
 	/* Increase bitmap chunk size till we fit in sectors max */
-	while (bsb->sectors_reserved > BITMAP_SECTORS_MAX) {
-		bsb->chunksize *= 2;
-		bsb->sectors_reserved = roundup(bsb->sync_size / bsb->chunksize, 8);
+	while (__le32_to_cpu(bsb->sectors_reserved) > BITMAP_SECTORS_MAX) {
+		bsb->chunksize = __cpu_to_le32(__le32_to_cpu(bsb->chunksize) * 2);
+		bsb->sectors_reserved = __cpu_to_le32(roundup(__le64_to_cpu(bsb->sync_size) / __le32_to_cpu(bsb->chunksize), 8));
 	}
 
 	return 0;
@@ -451,13 +451,13 @@ static int mdraid_generate(struct image *image)
 	if (ret)
 		return ret;
 	/* Write superblock */
-	ret = insert_data(image, sb, imageoutfile(image), md->superblock_size, sb->super_offset * 512);
+	ret = insert_data(image, sb, imageoutfile(image), md->superblock_size, __le64_to_cpu(sb->super_offset) * 512);
 	if (ret)
 		return ret;
 	/* Write bitmap */
-	if (sb->feature_map & MD_FEATURE_BITMAP_OFFSET) {
+	if (__le32_to_cpu(sb->feature_map) & MD_FEATURE_BITMAP_OFFSET) {
 		ret = insert_data(image, bsb, imageoutfile(image), sizeof(*bsb),
-				  (sb->super_offset + sb->bitmap_offset) * 512);
+				  (__le64_to_cpu(sb->super_offset) + __le32_to_cpu(sb->bitmap_offset)) * 512);
 		if (ret)
 			return ret;
 	}
