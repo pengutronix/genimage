@@ -159,6 +159,34 @@ test_expect_success "bootloader-hole5" "
 	setup_gpt_files &&
 	OFFSET=128K run_genimage hole.config"
 
+test_expect_success "size suffix" "
+	setup_test_images &&
+	run_genimage size-suffix.config &&
+	cp images/test.hdimage suffix.expect &&
+	for size in 1048576 0x100000 2048s 1024k 1024K 1M; do
+		SIZE=\$size run_genimage size-suffix.config &&
+		cmp suffix.expect images/test.hdimage || return 1
+	done &&
+	SIZE=1G run_genimage size-suffix.config &&
+	for end in 1024 2s 1k 1K; do
+		HOLE_END=\$end run_genimage size-suffix.config || return 1
+	done
+"
+
+# Nothing is allowed after the suffix. In particular, decimal units
+# must not be taken for multiples of 1024.
+test_expect_success "invalid size suffix" "
+	setup_test_images &&
+	for size in 1kB 1KB 1MB 1GB 1MBit 1Mi 1MiBB 1Mib 1MIB 1MK 1M5 1Mgarbage 1sB 1iB 1B 1T; do
+		SIZE=\$size test_must_fail run_genimage size-suffix.config > suffix.log 2>&1 &&
+		grep 'size suffix' suffix.log || return 1
+	done &&
+	for end in 1kB 1KB 1Ki 1KBi 1KiBB 1KK 1K5 2siB 1024iB 1024B; do
+		HOLE_END=\$end test_must_fail run_genimage size-suffix.config > suffix.log 2>&1 &&
+		grep -E 'size suffix|invalid hole' suffix.log || return 1
+	done
+"
+
 test_expect_success hexdump "hdimage no-partition" "
 	dd if=/dev/zero bs=1 count=100 | tr '\000' '\377' > input/block1.img &&
 	dd if=/dev/zero bs=1 count=50  | tr '\000' '\252' > input/block2.img &&
