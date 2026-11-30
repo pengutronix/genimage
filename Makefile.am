@@ -87,6 +87,7 @@ EXTRA_DIST += \
 	test/ext4test.2.dump \
 	test/f2fs.config \
 	test/mdraid.config \
+	test/mdraid-chain.config \
 	test/btrfs.config \
 	test/fip.config \
 	test/fip-size.config \

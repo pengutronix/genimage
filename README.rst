@@ -551,6 +551,7 @@ Options:
 :image:			Image of data to be preloaded into array (optional)
 :parent:		Image to inherit array identity/config from (when creating extra members of existing array).
 			Effectively overrides all array-wide options mentioned here and replaces them with values from parent.
+			The parent has to be the first member of the array, i.e. it must not have ``parent`` set itself.
 
 For example here only the first image has configuration and the UUID/timestamp is generated on demand::
 

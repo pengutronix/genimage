@@ -152,6 +152,10 @@ test_expect_success mdadm "mdraid" "
 	diff images/test.mdraid-1.0-a.arr.txt images/test.mdraid-1.0-b.arr.txt
 "
 
+test_expect_success "mdraid-chain" "
+	test_must_fail run_genimage_root mdraid-chain.config test.mdraid-a
+"
+
 test_expect_success "custom" "
 	run_genimage custom.config test.custom &&
 	echo 'Hello genimage!' > images/test.custom.expect &&

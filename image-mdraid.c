@@ -251,6 +251,13 @@ static int mdraid_setup(struct image *image, cfg_t *cfg)
 			return 9;
 		}
 
+		/* Parent has to be the first member of the array, chaining is not supported */
+		if (((mdraid_img_t *)md->img_parent->handler_priv)->img_parent_part.image) {
+			image_error(image, "MDRAID parent image %s inherits from another image itself, use the first member of the array as parent.\n",
+				    md->img_parent_part.image);
+			return 10;
+		}
+
 		/* Inherit image size from parent */
 		image_info(image, "MDRAID will inherit array metadata config from parent: %s\n",
 			   md->img_parent->file);
