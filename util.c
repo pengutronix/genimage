@@ -329,12 +329,15 @@ void *xrealloc(void *ptr, size_t size)
 /*
  * Like simple_strtoul() but handles an optional G, M, K or k
  * suffix for multiples of 1024. The IEC notation (GiB, MiB, KiB)
- * is accepted as well and means the same.
+ * is accepted as well and means the same. The decimal units GB, MB,
+ * KB or kB are multiples of 1000.
  */
 unsigned long long strtoul_suffix(const char *str, char **endp,
 				  cfg_bool_t *percent)
 {
 	unsigned long long val;
+	unsigned int base = 1024;
+	unsigned int power = 0;
 	char *end;
 
 	val = strtoull(str, &end, 0);
@@ -344,17 +347,23 @@ unsigned long long strtoul_suffix(const char *str, char **endp,
 
 	switch (*end) {
 	case 'G':
-		val *= 1024;
+		power++;
 		/* fall-through */
 	case 'M':
-		val *= 1024;
+		power++;
 		/* fall-through */
 	case 'k':
 	case 'K':
-		val *= 1024;
+		power++;
 		end++;
-		if (!strncmp(end, "iB", 2))
+		if (!strncmp(end, "iB", 2)) {
 			end += 2;
+		} else if (*end == 'B') {
+			base = 1000;
+			end++;
+		}
+		while (power--)
+			val *= base;
 		break;
 	case 's':
 		val *= 512;

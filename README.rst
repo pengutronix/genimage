@@ -251,21 +251,30 @@ The options that specify a size, an offset or an alignment, e.g. ``size``, ``off
 and ``align``, and the values in ``holes`` are given in bytes. One of the following
 suffixes can be used:
 
-=====================  =============================  ==================
+=====================  =============================  ====================
 Suffix                 Multiple of (bytes)            Example
-=====================  =============================  ==================
+=====================  =============================  ====================
 none                   1                              ``1048576``
 ``s``                  512 (traditional sector size)  ``2048s``
 ``k``, ``K``, ``KiB``  1024                           ``64K``, ``64KiB``
 ``M``, ``MiB``         1024 * 1024                    ``16M``, ``16MiB``
 ``G``, ``GiB``         1024 * 1024 * 1024             ``1G``, ``1GiB``
-=====================  =============================  ==================
+``kB``, ``KB``         1000                           ``512kB``, ``512KB``
+``MB``                 1000 * 1000                    ``64MB``
+``GB``                 1000 * 1000 * 1000             ``1GB``
+=====================  =============================  ====================
 
 The suffix must follow the number without a space and the suffixes are case sensitive.
 Anything else after the number or after the suffix is an error.
 
 ``KiB``, ``MiB`` and ``GiB`` are the IEC units and are the same as ``K``, ``M`` and ``G``.
-Decimal units such as ``MB`` are not supported.
+``kB``, ``MB`` and ``GB`` are the decimal SI units, so ``64MB`` is 64000000 bytes while
+``64M`` and ``64MiB`` are 67108864 bytes. Up to version 20, everything after the first
+character of the suffix was ignored, so ``64MB`` was the same as ``64M``. Use ``64M`` or
+``64MiB`` to get that size.
+
+A value in decimal units is not necessarily aligned. E.g. ``1MB`` is not a multiple of the
+sector size, so it cannot be used as the size of a partition in a partition table.
 
 For the ``size`` of an image, ``%`` can be used as well in some cases. See
 `The image section`_ for details.
