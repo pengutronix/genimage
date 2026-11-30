@@ -183,15 +183,35 @@ test_expect_success "size suffix" "
 	done
 "
 
-# Nothing is allowed after the suffix. In particular, decimal units
-# must not be taken for multiples of 1024.
+# 'B' without 'i' means decimal units. All sizes here are multiples of 512.
+test_expect_success "decimal size suffix" "
+	setup_test_images &&
+	for pair in 1024kB:2000s 1024KB:2000s 64MB:125000s 1GB:1953125s 1GB:1000000000; do
+		SIZE=\${pair%:*} run_genimage size-suffix.config &&
+		cp images/test.hdimage suffix.decimal &&
+		SIZE=\${pair#*:} run_genimage size-suffix.config &&
+		cmp suffix.decimal images/test.hdimage || return 1
+	done &&
+	for end in 1kB 1KB 1MB; do
+		HOLE_END=\$end run_genimage size-suffix.config || return 1
+	done
+"
+
+# 1MB is not a multiple of the sector size
+test_expect_success "unaligned decimal size" "
+	setup_test_images &&
+	SIZE=1MB test_must_fail run_genimage size-suffix.config > suffix.log 2>&1 &&
+	grep 'multiple of 1 sector' suffix.log
+"
+
+# Nothing else is allowed after the suffix.
 test_expect_success "invalid size suffix" "
 	setup_test_images &&
-	for size in 1kB 1KB 1MB 1GB 1MBit 1Mi 1MiBB 1Mib 1MIB 1MK 1M5 1Mgarbage 1sB 1iB 1B 1T; do
+	for size in 1kBB 1MBit 1Mi 1MiBB 1Mib 1MIB 1MK 1M5 1Mgarbage 1sB 1iB 1B 1T; do
 		SIZE=\$size test_must_fail run_genimage size-suffix.config > suffix.log 2>&1 &&
 		grep 'size suffix' suffix.log || return 1
 	done &&
-	for end in 1kB 1KB 1Ki 1KBi 1KiBB 1KK 1K5 2siB 1024iB 1024B; do
+	for end in 1KBB 1Ki 1KBi 1KiBB 1KK 1K5 2siB 1024iB 1024B; do
 		HOLE_END=\$end test_must_fail run_genimage size-suffix.config > suffix.log 2>&1 &&
 		grep -E 'size suffix|invalid hole' suffix.log || return 1
 	done
