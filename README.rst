@@ -676,8 +676,21 @@ Generates a dm-verity hash tree from an existing image.
 
 Options:
 
-:extraargs:		Extra arguments passed to ``veritysetup format``
-:image:			Image from which to construct the hash tree
+:extraargs:			Extra arguments passed to ``veritysetup format``
+:image:				Image from which to construct the hash tree
+:mode:				String indicating the image generation mode.
+			Three modes available:
+			 * ``image-concat``: the verity data and image data are concatenated in a single file. Hash and FEC offsets are required to verify the data
+			 * ``verity-concat``: the verity data is concatenated in a single file. FEC offsets are required to verify the data
+			 * ``separated``: each verity component (hash blocks and FEC blocks) are generated in individual files
+:hash:				String specifying hash algorithm. Two possible values: ``sha256`` and ``sha512``.
+:hash-block-size:	The size in bytes of the hash blocks. Must be an multiple of 512
+:data-block-size:	The size in bytes of the data blocks. Must be an multiple of 512
+:fec-roots:			Number of generator roots for the RS(255,N) encoding. N must be between ``2`` and ``24`` (included)
+:fec:				Boolean specifying wether Forward Error Correction (FEC) is enabled to recovery from corruption when hash verification fails.
+			When FEC is enabled data and hash block sizes must match.
+:manifest:			Boolean specifying wether to generate a JSON manifest with metadata required to mount dm-verity (block sizes, offsets, FEC roots, hash algos...)
+
 
 The input image is typically a read-only filesystem image (SquashFS/EROFS)::
 

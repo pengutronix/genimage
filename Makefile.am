@@ -178,7 +178,9 @@ EXTRA_DIST += \
 	test/test2.raucb.info.5 \
 	test/ubi.config \
 	test/ubifs.config \
-	test/verity.config \
+	test/verity-image-concat.config \
+	test/verity-separated.config \
+	test/verity-concat.config \
 	test/vfat.config
 
 
@@ -193,6 +195,7 @@ TESTS = \
 	test/filesystem.test \
 	test/flash.test \
 	test/hdimage.test \
+	test/verity.test \
 	test/misc.test
 
 # when "make clean" runs

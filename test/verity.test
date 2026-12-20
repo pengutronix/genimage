@@ -1,0 +1,135 @@
+#!/bin/bash
+test_description="DM-Verity Tests"
+
+. "$(dirname "${0}")/test-setup.sh"
+
+setup_verity() {
+	rm -rf input &&
+	mkdir input &&
+	dd if=/dev/urandom bs=$2 count=1 of=input/$1.verity-data
+}
+
+setup_signing_ca() {
+	cp -r "${testdir}"/signing-ca input/
+}
+
+validate_verity_hash() {
+	local data=$1 verity_data=$2 args
+
+	# Parse manifest
+	local data_blksize="$(jq -j '.dataBlockSize // empty' ${verity_data}.json)"
+	local hash_blksize="$(jq -j '.hashBlockSize // empty' ${verity_data}.json)"
+	local hash_offset="$(jq -j '.hashOffset // empty' ${verity_data}.json)"
+	local fec_offset="$(jq -j '.fecOffset // empty' ${verity_data}.json)"
+	local fec_roots="$(jq -j '.fecRoots // empty' ${verity_data}.json)"
+	local root_hash="$(jq -j '.rootHash // empty' ${verity_data}.json)"
+	local hash="$(jq -j '.hash // empty' ${verity_data}.json)"
+
+	# Determine fec_device
+	if [ -f "${verity_data}.fec" ]; then
+		local fec_device=${verity_data}.fec
+	elif  [ -n "$fec_roots" -o -n "$fec_offset" ]; then
+		local fec_device=$verity_data
+	fi
+	# Concat image case
+	[ -n "$hash_offset" ] && data=$verity_data
+
+	[ -n "$data_blksize" ] && args+=" --data-block-size $data_blksize"
+	[ -n "$hash_blksize" ] && args+=" --hash-block-size $hash_blksize"
+	[ -n "$hash_offset" ] && args+=" --hash-offset $hash_offset"
+	[ -n "$fec_device" ] && args+=" --fec-device $fec_device"
+	[ -n "$fec_offset" ] && args+=" --fec-offset $fec_offset"
+	[ -n "$fec_roots" ] && args+=" --fec-roots $fec_roots"
+	[ -n "$hash" ] && args+=" --hash $hash"
+
+	echo "veritysetup $args verify $data $verity_data $root_hash"
+
+	veritysetup $args \
+		 verify \
+			 $data $verity_data \
+			 $root_hash
+}
+
+validate_verity_signature() {
+	tr -d '\0' <images/$1.verity-sig | \
+		jq -r .rootHash | tr -d '\n' >images/$1.verity-root-hash &&
+
+	tr -d '\0' <images/$1.verity-sig | \
+		jq -r .signature | base64 -d >images/$1.verity-sig.p7b &&
+
+	openssl cms -verify \
+		-CAfile input/signing-ca/ca.cert.pem \
+		-certfile input/signing-ca/signing.cert.pem \
+		-inform DER -in images/$1.verity-sig.p7b \
+		-content images/$1.verity-root-hash &&
+
+	# openssl writes -content to stdout, which does not contain a newline
+	# which confuses the TAP parser, so we print an extra newline here
+	echo
+}
+
+exec_test_set_prereq base64
+exec_test_set_prereq dd
+exec_test_set_prereq jq
+exec_test_set_prereq openssl
+exec_test_set_prereq test
+exec_test_set_prereq veritysetup
+test_expect_success base64,dd,jq,openssl,test,veritysetup "verity-separated" "
+	setup_verity test 1M &&
+	setup_signing_ca &&
+	run_genimage verity-separated.config &&
+	validate_verity_signature test-sep &&
+	validate_verity_hash \
+		input/test.verity-data \
+		images/test-sep.verity-hash &&
+
+	validate_verity_signature test-sep2 &&
+	test -f images/test-sep2.verity-hash.fec &&
+	validate_verity_hash \
+		input/test.verity-data \
+		images/test-sep2.verity-hash
+"
+
+exec_test_set_prereq base64
+exec_test_set_prereq dd
+exec_test_set_prereq jq
+exec_test_set_prereq openssl
+exec_test_set_prereq veritysetup
+test_expect_success base64,dd,jq,openssl,veritysetup "verity-concat" "
+	setup_verity test 1M &&
+	setup_signing_ca &&
+	run_genimage verity-concat.config &&
+	validate_verity_signature test-concat &&
+	validate_verity_hash \
+		input/test.verity-data \
+		images/test-concat.verity-hash &&
+
+	validate_verity_signature test-concat2 &&
+	validate_verity_hash \
+		input/test.verity-data \
+		images/test-concat2.verity-hash
+"
+
+exec_test_set_prereq base64
+exec_test_set_prereq dd
+exec_test_set_prereq jq
+exec_test_set_prereq openssl
+exec_test_set_prereq veritysetup
+test_expect_success base64,dd,jq,openssl,veritysetup "verity-image-concat" "
+	setup_verity test 1M &&
+	setup_signing_ca &&
+	run_genimage verity-image-concat.config &&
+	validate_verity_signature test-img-concat &&
+	validate_verity_hash \
+		input/test.verity-data \
+		images/test-img-concat.verity-hash &&
+
+	validate_verity_signature test-img-concat2 &&
+	validate_verity_hash \
+		input/test.verity-data \
+		images/test-img-concat2.verity-hash
+"
+
+test_done
+
+# vim: syntax=sh
