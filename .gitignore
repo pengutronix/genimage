@@ -15,3 +15,6 @@ libtool
 stamp-h1
 /test/*.log
 /test/*.trs
+/trash directory*
+/test-results
+*.log
