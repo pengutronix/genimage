@@ -116,6 +116,8 @@ EXTRA_DIST += \
 	test/hdimage6.fdisk \
 	test/hdimage7.config \
 	test/hdimage7.fdisk \
+	test/hdimage8_mke2fs_with_empty_image.config \
+	test/hdimage8_mke2fs_with_empty_image.fdisk \
 	test/hole.config \
 	test/hdimage-hybrid.config \
 	test/hdimage-hybrid.fdisk \

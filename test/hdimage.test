@@ -77,6 +77,14 @@ test_expect_success fdisk-gpt,sfdisk-gpt "hdimage7" "
 	test_cmp '${testdir}/hdimage7.fdisk' hdimage7.fdisk
 "
 
+test_expect_success fdisk,sfdisk "hdimage8 with empty space" "
+	setup_test_images &&
+	run_genimage hdimage8_mke2fs_with_empty_space.config &&
+	sfdisk_validate images/test.hdimage &&
+	sanitized_fdisk_sfdisk images/test.hdimage > hdimage8.fdisk &&
+	test_cmp '${testdir}/hdimage8.fdisk' hdimage8.fdisk
+"
+
 exec_test_set_prereq hexdump
 test_expect_success fdisk-gpt,sfdisk-gpt,hexdump "hdimage-hybrid" "
 	setup_test_images &&
@@ -169,7 +177,7 @@ test_expect_success hexdump "hdimage no-partition" "
 "
 
 test_expect_success sfdisk "hdimage forced-primary" "
-  setup_test_images &&
+	setup_test_images &&
 	run_genimage hdimage-forced-primary.config &&
 	sfdisk_validate images/test.hdimage &&
 	sanitized_fdisk_sfdisk images/test.hdimage > hdimage.fdisk &&

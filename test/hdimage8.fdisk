@@ -1,0 +1,3 @@
+Disk identifier: 0x12345678
+images/test.hdimage1:start=2048,size=12,type=83
+images/test.hdimage2:start=4096,size=20480,type=0
