@@ -488,7 +488,7 @@ Options:
 			Valid options are:
 			 * ``none``: No partition table at all. In this case, the
 			   ``in-partition-table`` option for each partition is ignored.
-			 * ``mbr``: Legacy DOS/MBR partition table
+			 * ``mbr``: Legacy DOS/MBR partition table (default)
 			 * ``gpt``: GUID Partition Table
 			 * ``hybrid``: A hybrid MBR/GPT partition table. Partitions with
 			   an explicit `partition-type` will be placed in in the MBR
